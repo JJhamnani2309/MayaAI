@@ -1,0 +1,45 @@
+name: maya
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  # Python interpreter
+  - python=3.12
+
+  # Core dependencies
+  - pip
+
+  # Audio processing (install via conda for better compatibility)
+  - ffmpeg
+
+  # Install Python packages via pip
+  - pip:
+      # Web framework
+      - fastapi>=0.109.0
+      - uvicorn[standard]>=0.27.0
+      - python-multipart>=0.0.6
+
+      # Database
+      - aiosqlite>=0.19.0
+
+      # Configuration
+      - pydantic>=2.5.0
+      - pydantic-settings>=2.1.0
+
+      # LLM
+      - ollama>=0.1.6
+      - litellm>=1.0.0
+
+      # Local semantic-memory embeddings
+      - sentence-transformers>=3.0.0
+
+      # STT (Speech-to-Text)
+      - faster-whisper>=1.0.0
+
+      # TTS (Text-to-Speech)
+      - piper-tts>=1.2.0
+
+      # Development tools (optional)
+      - pytest>=7.4.0
+      - pytest-asyncio>=0.21.0
+      - httpx>=0.26.0

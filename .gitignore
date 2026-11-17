@@ -1,0 +1,68 @@
+# Maya AI Assistant - .gitignore
+
+# Environment & Secrets
+.env
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+*.pyo
+*.so
+
+# Virtual Environments
+venv/
+.venv/
+backend/.venv/
+
+# Python Distribution
+*.egg-info/
+dist/
+build/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node.js / Frontend
+node_modules/
+frontend/dist/
+npm-debug.log*
+
+# Database & Data Files
+data/
+*.db
+*.sqlite
+*.db-shm
+*.db-wal
+
+# Logs
+*.log
+backend.log
+frontend.log
+
+# IDEs
+.vscode/
+.idea/
+*.sublime-workspace
+
+# OS
+.DS_Store
+Thumbs.db
+*~
+
+# Temporary Files
+*.tmp
+*.bak
+*.swp
+
+# Audio Files (generated)
+*.wav
+*.mp3
+!frontend/public/**/*.wav
+!frontend/public/**/*.mp3
+
+# Keep Example Files
+!.env.example
