@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import uuid
+from functools import lru_cache
 from datetime import datetime, timezone
 from typing import Any
 
@@ -15,6 +16,13 @@ from app.database.session import get_db
 logger = logging.getLogger(__name__)
 
 _WORD_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{1,}")
+_NORMALIZED_STOPWORDS = set(
+    "a an and are as at be by for from how i in is it me my of on or the their them "
+    "this to was what when where which who with do does tell about can could would "
+    "have has please".split()
+)
+_MEMORY_SCORE_THRESHOLD = 0.12
+_MEMORY_SCORE_WEIGHTS = {"semantic": 0.68, "lexical": 0.24, "topic": 0.08}
 
 
 class MemoryService:
@@ -28,6 +36,86 @@ class MemoryService:
     @staticmethod
     def _terms(text: str) -> set[str]:
         return set(_WORD_RE.findall(text.lower()))
+
+    @classmethod
+    @lru_cache(maxsize=8192)
+    def _normalized_terms(cls, text: str) -> set[str]:
+        """Match the benchmark C token normalization exactly."""
+        normalized = set()
+        for term in cls._terms(text):
+            if term in _NORMALIZED_STOPWORDS:
+                continue
+            term = term.replace("_", "-")
+            for suffix in ("ies", "ing", "ed", "es", "s"):
+                if len(term) > len(suffix) + 3 and term.endswith(suffix):
+                    term = term[:-len(suffix)] + "y" if suffix == "ies" else term[:-len(suffix)]
+                    break
+            normalized.add(term)
+        return normalized
+
+    @staticmethod
+    @lru_cache(maxsize=8192)
+    def _decode_stored_vector(value: str) -> tuple[float, ...] | None:
+        """Cache decoding of immutable stored JSON vectors across queries."""
+        try:
+            vector = json.loads(value)
+            if not isinstance(vector, list) or not vector:
+                return None
+            converted = [float(item) for item in vector]
+            if not all(math.isfinite(item) for item in converted):
+                return None
+            return tuple(converted)
+        except (TypeError, ValueError, json.JSONDecodeError, OverflowError):
+            return None
+
+    @classmethod
+    def _stored_vector(cls, value: Any) -> tuple[float, ...] | None:
+        """Decode a vector; malformed values contribute no semantic score."""
+        if isinstance(value, str):
+            return cls._decode_stored_vector(value)
+        try:
+            if not isinstance(value, (list, tuple)) or not value:
+                return None
+            converted = tuple(float(item) for item in value)
+            return converted if all(math.isfinite(item) for item in converted) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _rank_memory_items(
+        self,
+        query: str,
+        query_embedding: list[float] | None,
+        rows: list[dict],
+    ) -> list[tuple[dict, dict[str, float]]]:
+        """Rank primary memory rows with v3.2 normalized hybrid C."""
+        query_terms = self._normalized_terms(query)
+        query_vector = self._stored_vector(query_embedding)
+        ranked: list[tuple[dict, dict[str, float]]] = []
+        for row in rows:
+            document_terms = self._normalized_terms(
+                f"{row['title']} {row['topics']} {row['content']}"
+            )
+            topic_terms = self._normalized_terms(row["topics"])
+            lexical = len(query_terms & document_terms) / len(query_terms) if query_terms else 0.0
+            topic = len(query_terms & topic_terms) / len(query_terms) if query_terms else 0.0
+            semantic = 0.0
+            memory_vector = self._stored_vector(row.get("embedding"))
+            if query_vector and memory_vector:
+                semantic = max(0.0, self._cosine(query_vector, memory_vector))
+            score = (
+                _MEMORY_SCORE_WEIGHTS["semantic"] * semantic
+                + _MEMORY_SCORE_WEIGHTS["lexical"] * lexical
+                + _MEMORY_SCORE_WEIGHTS["topic"] * topic
+            )
+            if score >= _MEMORY_SCORE_THRESHOLD:
+                ranked.append((row, {
+                    "score": score,
+                    "semantic": semantic,
+                    "lexical": lexical,
+                    "topic": topic,
+                }))
+        ranked.sort(key=lambda item: item[1]["score"], reverse=True)
+        return ranked[:settings.memory_retrieval_limit]
 
     @staticmethod
     def _cosine(left: list[float], right: list[float]) -> float:
@@ -469,7 +557,7 @@ Transcript:
             await db.close()
 
     async def retrieve_context(self, query: str, exclude_conversation_id: str | None = None) -> str:
-        """Hybrid-rank semantic, lexical, and topic matches into a small prompt section."""
+        """Retrieve source-backed memories with normalized hybrid semantic/lexical C."""
         query_terms = self._terms(query)
         if not query_terms:
             return ""
@@ -488,31 +576,17 @@ Transcript:
         finally:
             await db.close()
 
-        ranked: list[tuple[float, dict]] = []
-        for row in rows:
-            text_terms = self._terms(f"{row['title']} {row['topics']} {row['content']}")
-            lexical = len(query_terms & text_terms) / len(query_terms)
-            topic_terms = self._terms(row["topics"])
-            topic_bonus = len(query_terms & topic_terms) / len(query_terms)
-            semantic = 0.0
-            if query_embedding and row["embedding"]:
-                try:
-                    semantic = max(0.0, self._cosine(query_embedding, json.loads(row["embedding"])))
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    semantic = 0.0
-            score = (0.68 * semantic) + (0.24 * lexical) + (0.08 * topic_bonus)
-            if score >= 0.12:
-                ranked.append((score, dict(row)))
-        ranked.sort(key=lambda item: item[0], reverse=True)
-        selected = ranked[: settings.memory_retrieval_limit]
+        selected = self._rank_memory_items(query, query_embedding, [dict(row) for row in rows])
         if not selected:
+            # Lookup and transcript fallback rows are not part of benchmark C's
+            # memory_items corpus. Keep their established fallback scorers.
             lookup_context = await self._lookup_context(query, query_embedding, exclude_conversation_id)
             if lookup_context:
                 return lookup_context
             return await self._raw_transcript_context(query, exclude_conversation_id)
         sections = ["Relevant saved memory (source-backed; use only if it helps):"]
         seen: set[str] = set()
-        for _, item in selected:
+        for item, _scores in selected:
             dedupe_key = item["content"]
             if dedupe_key in seen:
                 continue

@@ -239,7 +239,7 @@ After each assistant response, Maya automatically extracts:
 Maya does not automatically add recent-session briefings to new conversations. The LLM requests persistent memory only when it needs information from earlier conversations:
 - **`search_memory(query)`** searches relevant long-term memories, including personal facts, preferences, projects, decisions, and earlier answers.
 - **`get_previous_session()`** retrieves the most recent previous conversation when the user explicitly asks about an earlier, last, or previous conversation. Maya exposes this tool only for those explicit temporal requests.
-- Memory search combines keyword matching with semantic similarity when embeddings are available. If embeddings are unavailable, keyword and topic matching remain available.
+- Memory search uses normalized hybrid retrieval: it combines semantic similarity with lexical matches over normalized title, topic, and memory text, with topic matches receiving a separate score. If embeddings are unavailable, semantic similarity contributes zero and the same lexical/topic ranking remains active.
 
 General knowledge and coding requests do not trigger persistent-memory retrieval. Information already present in the current conversation can be used without another memory search.
 
