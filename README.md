@@ -87,7 +87,7 @@ A privacy-focused AI voice assistant powered by local Ollama or 100+ cloud LLM p
 - Efficient memory management for long conversations
 
 **Persistent Context**
-- Multi-modal memory retrieval (semantic + keyword + recent)
+- Conditional memory retrieval through LLM tool calling (semantic + keyword)
 - Automatic memory index generation after each response
 - SQLite for reliable local storage with async support
 
@@ -235,11 +235,13 @@ After each assistant response, Maya automatically extracts:
 - **Facts**: Important information mentioned (names, preferences, context)
 - **QA Pairs**: Source-linked question/answer exchanges for reference
 
-**3. Multi-Modal Retrieval**
-When starting a new conversation, Maya retrieves relevant context using three methods:
-- **Recent context**: Compact briefing from the last 3 conversations
-- **Keyword matching**: Fast text-based topic search
-- **Semantic search**: Vector similarity using sentence embeddings (optional)
+**3. Conditional Memory Retrieval**
+Maya does not automatically add recent-session briefings to new conversations. The LLM requests persistent memory only when it needs information from earlier conversations:
+- **`search_memory(query)`** searches relevant long-term memories, including personal facts, preferences, projects, decisions, and earlier answers.
+- **`get_previous_session()`** retrieves the most recent previous conversation when the user explicitly asks about an earlier, last, or previous conversation. Maya exposes this tool only for those explicit temporal requests.
+- Memory search combines keyword matching with semantic similarity when embeddings are available. If embeddings are unavailable, keyword and topic matching remain available.
+
+General knowledge and coding requests do not trigger persistent-memory retrieval. Information already present in the current conversation can be used without another memory search.
 
 **4. Semantic Embeddings (Optional)**
 Maya uses `sentence-transformers/multi-qa-MiniLM-L6-cos-v1` for semantic matching:
@@ -268,7 +270,6 @@ Open the **Memory** section in the sidebar to:
 # .env file
 MEMORY_EMBEDDING_MODEL=sentence-transformers/multi-qa-MiniLM-L6-cos-v1
 MEMORY_EMBEDDING_DEVICE=cpu           # Use 'cuda' for GPU acceleration
-MEMORY_RECENT_SESSIONS=3              # Number of recent conversations to brief
 MEMORY_RETRIEVAL_LIMIT=5              # Max memories to retrieve per request
 ```
 
@@ -343,7 +344,6 @@ OLLAMA_TEMPERATURE=0.7
 # Persistent Memory
 MEMORY_EMBEDDING_MODEL=sentence-transformers/multi-qa-MiniLM-L6-cos-v1
 MEMORY_EMBEDDING_DEVICE=cpu              # Use 'cuda' for GPU
-MEMORY_RECENT_SESSIONS=3                 # Recent conversations to brief
 MEMORY_RETRIEVAL_LIMIT=5                 # Max memories to retrieve
 
 # Speech-to-Text (faster-whisper)
