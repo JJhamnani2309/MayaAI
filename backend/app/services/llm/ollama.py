@@ -2,7 +2,8 @@
 
 import time
 import logging
-from typing import AsyncGenerator
+import json
+from typing import Any, AsyncGenerator
 
 import ollama as ollama_sdk
 from ollama import AsyncClient, ResponseError
@@ -31,7 +32,7 @@ class OllamaLLMService(BaseLLMService):
 
     async def generate_stream(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         model: str | None = None,
         temperature: float | None = None,
         think: bool = True,
@@ -146,6 +147,101 @@ class OllamaLLMService(BaseLLMService):
         except Exception as e:
             logger.error("LLM generation failed: %s", e)
             raise RuntimeError(f"LLM generation failed: {e}") from e
+
+    @staticmethod
+    def _tool_messages(messages: list[dict]) -> list[dict]:
+        """Translate the common OpenAI-shaped tool transcript to Ollama's schema."""
+        prepared = []
+        for message in messages:
+            item = dict(message)
+            if item.get("role") == "tool":
+                item["tool_name"] = item.pop("name", item.get("tool_name", "search_memory"))
+                item.pop("tool_call_id", None)
+            elif item.get("role") == "assistant" and item.get("tool_calls"):
+                ollama_calls = []
+                for call in item["tool_calls"]:
+                    function = call.get("function", {})
+                    arguments = function.get("arguments", {})
+                    if isinstance(arguments, str):
+                        try:
+                            arguments = json.loads(arguments)
+                        except json.JSONDecodeError:
+                            arguments = {}
+                    ollama_calls.append({"function": {"name": function.get("name", ""), "arguments": arguments}})
+                item["tool_calls"] = ollama_calls
+            prepared.append(item)
+        return prepared
+
+    async def generate_stream_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        model: str | None = None,
+        temperature: float | None = None,
+        think: bool = True,
+    ) -> AsyncGenerator[dict, None]:
+        """Use Ollama's native streamed tool API and assemble any call fragments."""
+        from app.services.llm.base import ToolCallingUnsupported
+
+        model = model or self._default_model
+        temperature = temperature if temperature is not None else self._default_temperature
+        options = {"num_ctx": self._context_length, "temperature": temperature}
+        if "qwen" in model.lower():
+            options["think"] = think
+            options["enable_thinking"] = think
+        params = {
+            "model": model,
+            "messages": self._tool_messages(messages),
+            "tools": tools,
+            "stream": True,
+            "options": options,
+        }
+        started = time.perf_counter()
+        token_count = 0
+        full_text = ""
+        calls: dict[int, dict] = {}
+        try:
+            stream = await self._client.chat(**params)
+            async for chunk in stream:
+                content = chunk.message.content or ""
+                if content:
+                    token_count += 1
+                    full_text += content
+                    yield {"token": content, "done": False, "metrics": None}
+                for index, call in enumerate(chunk.message.tool_calls or []):
+                    function = call.function
+                    state = calls.setdefault(index, {"id": f"ollama-call-{index}", "name": "", "arguments": {}})
+                    if function.name:
+                        state["name"] = function.name
+                    incoming = function.arguments or {}
+                    if isinstance(incoming, dict):
+                        state["arguments"].update(incoming)
+                    elif isinstance(incoming, str):
+                        state["arguments"] = str(state.get("arguments", "")) + incoming
+
+            total_ms = (time.perf_counter() - started) * 1000
+            yield {
+                "token": "",
+                "done": True,
+                "assistant_content": full_text,
+                "tool_calls": list(calls.values()),
+                "metrics": {"llm_total_ms": round(total_ms, 1), "token_count": token_count},
+            }
+        except ResponseError as exc:
+            detail = str(exc)
+            lowered = detail.lower()
+            if "tool" in lowered and any(word in lowered for word in ("not support", "unsupported", "function calling", "doesn't support")):
+                raise ToolCallingUnsupported(detail) from exc
+            raise RuntimeError(f"Ollama tool request failed: {detail}") from exc
+        except ToolCallingUnsupported:
+            raise
+        except TypeError as exc:
+            if "tool" in str(exc).lower():
+                raise ToolCallingUnsupported(str(exc)) from exc
+            raise RuntimeError(f"Ollama tool-enabled generation failed: {exc}") from exc
+        except Exception as exc:
+            logger.exception("Ollama tool-enabled generation failed")
+            raise RuntimeError(f"Ollama tool-enabled generation failed: {exc}") from exc
 
     async def check_health(self) -> dict:
         """Check Ollama connectivity and model availability."""

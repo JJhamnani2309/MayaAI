@@ -3,6 +3,7 @@
 # Environment & Secrets
 .env
 .env.local
+.env.*
 
 # Python
 __pycache__/
@@ -35,8 +36,19 @@ npm-debug.log*
 data/
 *.db
 *.sqlite
+*.sqlite3
 *.db-shm
 *.db-wal
+*.sqlite-shm
+*.sqlite-wal
+
+# Local benchmark fixtures and historical result databases are not source files.
+/benchmarks/
+
+# Temporary verification harnesses
+*_live_harness.py
+*_verification_harness.py
+*_tmp_test.py
 
 # Logs
 *.log

@@ -3,23 +3,17 @@
 import asyncio
 import json
 import logging
-import re
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.schemas.schemas import ChatRequest
 from app.services.conversation.manager import title_from_first_message
 from app.services.llm.factory import create_llm_service
+from app.services.llm.memory_tools import generate_with_memory_tools
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["chat"])
-
-_TEMPORAL_SESSION_QUERY = re.compile(
-    r"\b(last|previous|earlier|recent)\b.*\b(conversation|chat|session|convo)\b"
-    r"|\bwhat did we (talk|discuss)\b",
-    re.IGNORECASE,
-)
 
 
 @router.post("/api/chat")
@@ -72,33 +66,9 @@ async def chat(request: Request, body: ChatRequest):
     # Save user message
     await conversation_mgr.add_message(conversation_id, "user", body.message)
 
-    # A new session gets a compact, one-time briefing. Every request also gets
-    # a small hybrid-retrieved set of relevant past records.
-    context_sections: list[str] = []
-    if _TEMPORAL_SESSION_QUERY.search(body.message):
-        last_session = await memory_service.most_recent_session_context(conversation_id)
-        if last_session:
-            context_sections.append(last_session)
-    if is_new_conversation:
-        recent_context = await memory_service.recent_session_context(conversation_id)
-        if recent_context:
-            context_sections.append(recent_context)
-    retrieved_context = await memory_service.retrieve_context(body.message, conversation_id)
-    if retrieved_context:
-        context_sections.append(retrieved_context)
-
-    logger.info(
-        "Persistent context selected — sections=%d, chars=%d, temporal_request=%s",
-        len(context_sections),
-        sum(len(section) for section in context_sections),
-        bool(_TEMPORAL_SESSION_QUERY.search(body.message)),
-    )
-
-    # Get current session history plus explicitly selected durable memory.
-    context_messages = await conversation_mgr.get_context_messages(
-        conversation_id,
-        memory_context="\n\n".join(context_sections) or None,
-    )
+    # Current conversation history remains available on every request. Durable
+    # memory is searched later only if the LLM invokes search_memory.
+    context_messages = await conversation_mgr.get_context_messages(conversation_id)
 
     # Log request details
     logger.info(
@@ -113,8 +83,11 @@ async def chat(request: Request, body: ChatRequest):
         final_metrics = None
 
         try:
-            async for chunk in llm_service.generate_stream(
+            async for chunk in generate_with_memory_tools(
+                llm_service,
                 context_messages,
+                memory_service,
+                conversation_id,
                 model=body.model,
                 think=body.think,
             ):

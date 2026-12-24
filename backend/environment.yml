@@ -28,7 +28,7 @@ dependencies:
 
       # LLM
       - ollama>=0.1.6
-      - litellm>=1.0.0
+      - litellm[mcp]==1.108.0
 
       # Local semantic-memory embeddings
       - sentence-transformers>=3.0.0

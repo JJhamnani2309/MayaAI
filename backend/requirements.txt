@@ -22,7 +22,7 @@ sentence-transformers>=3.0.0
 
 # Cloud LLM Providers (Optional - install if using cloud APIs)
 # LiteLLM provides universal support for 100+ providers
-litellm>=1.0.0
+litellm[mcp]==1.108.0
 
 # STT (Speech-to-Text)
 faster-whisper>=1.0.0

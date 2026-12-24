@@ -2,13 +2,13 @@
 
 import time
 import logging
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 import litellm
 from litellm import acompletion
 
 from app.core.config import settings
-from app.services.llm.base import BaseLLMService
+from app.services.llm.base import BaseLLMService, ToolCallingUnsupported
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ class LiteLLMService(BaseLLMService):
 
     async def generate_stream(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         model: str | None = None,
         temperature: float | None = None,
         think: bool = True,
@@ -142,6 +142,84 @@ class LiteLLMService(BaseLLMService):
         except Exception as e:
             logger.error("LiteLLM generation failed (model=%s): %s", model, e)
             raise RuntimeError(f"LLM generation failed: {e}") from e
+
+    async def generate_stream_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        model: str | None = None,
+        temperature: float | None = None,
+        think: bool = True,
+    ) -> AsyncGenerator[dict, None]:
+        """Stream OpenAI-compatible LiteLLM tool calls, assembling fragments by index."""
+        model = model or self._default_model
+        temperature = temperature if temperature is not None else self._default_temperature
+        params = {
+            "model": model,
+            "messages": messages,
+            "api_key": self._api_key,
+            "temperature": temperature,
+            "stream": True,
+            "tools": tools,
+            "tool_choice": "auto",
+        }
+        if self._provider:
+            params["custom_llm_provider"] = self._provider
+
+        started = time.perf_counter()
+        full_text = ""
+        token_count = 0
+        calls: dict[int, dict] = {}
+        try:
+            response = await acompletion(**params)
+            async for chunk in response:
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                delta = choice.delta
+                content = getattr(delta, "content", None) or ""
+                if content:
+                    token_count += 1
+                    full_text += content
+                    yield {"token": content, "done": False, "metrics": None}
+                for part in getattr(delta, "tool_calls", None) or []:
+                    index = getattr(part, "index", None)
+                    if index is None:
+                        index = len(calls)
+                    state = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                    call_id = getattr(part, "id", None)
+                    if call_id:
+                        state["id"] = call_id
+                    function = getattr(part, "function", None)
+                    if function is not None:
+                        name_fragment = getattr(function, "name", None)
+                        if name_fragment:
+                            state["name"] += name_fragment
+                        args_fragment = getattr(function, "arguments", None)
+                        if args_fragment:
+                            state["arguments"] += args_fragment
+
+            total_ms = (time.perf_counter() - started) * 1000
+            normalized = []
+            for index, call in sorted(calls.items()):
+                normalized.append(call | {"id": call["id"] or f"litellm-call-{index}"})
+            yield {
+                "token": "",
+                "done": True,
+                "assistant_content": full_text,
+                "tool_calls": normalized,
+                "metrics": {"llm_total_ms": round(total_ms, 1), "token_count": token_count},
+            }
+        except Exception as exc:
+            lowered = str(exc).lower()
+            unsupported = "tool" in lowered and any(
+                phrase in lowered
+                for phrase in ("not support", "unsupported", "does not support", "function calling is not", "tool_choice")
+            ) or ("unexpected keyword argument" in lowered and "tool" in lowered)
+            if unsupported:
+                raise ToolCallingUnsupported(str(exc)) from exc
+            logger.error("LiteLLM tool-enabled generation failed (model=%s): %s", model, exc)
+            raise RuntimeError(f"LiteLLM tool-enabled generation failed: {exc}") from exc
 
     async def check_health(self) -> dict:
         """Check LLM API connectivity via a minimal request."""
